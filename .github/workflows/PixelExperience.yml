@@ -11,60 +11,65 @@ on:
       KERNEL_SOURCE:
         description: 'Kernel Source'
         required: true
-        default: "https://github.com/asgdrgsdsdgfa/kernel_oneplus_martini"
+        default: 'https://github.com/asgdrgsdsdgfa/kernel_oneplus_martini'
         type: string
       KERNEL_SOURCE_BRANCH:
         description: 'Kernel Branch'
         required: true
-        default: "thirteen-wip"
+        default: 'thirteen-wip'
         type: string
       KERNEL_DEFCONFIG:
         description: 'Kernel Config'
         required: true
-        default: "vendor/lahaina-qgki_defconfig"
+        default: 'vendor/lahaina-qgki_defconfig'
         type: string
       KERNELSU_CONFIG:
-        description: 'Compile KernelSU'
+        description: 'Compile KernelSU Next'
         required: true
         default: true
         type: boolean
+      KERNELSU_BRANCH:
+        description: 'KernelSU Next integration branch (legacy for non-GKI 5.4)'
+        required: true
+        default: 'legacy'
+        type: string
       CCACHE_CONFIG:
         description: 'Use Ccache'
         required: true
         default: true
         type: boolean
-      KERNELSU_TAG:
-        description: 'KernelSU branch or tag'
-        required: false
-        default: "v3.3.1"
-        type: string
       VOLTAGE_DIAGNOSTIC:
         description: 'Add QCOM CPU voltage-table diagnostic logging'
         required: true
         default: true
         type: boolean
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_MAXSIZE: "2G"
-      CCACHE_HARDLINK: "true"
+      CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_MAXSIZE: '2G'
+      CCACHE_HARDLINK: 'true'
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
 
       - name: Ccache
-        if: github.event.inputs.CCACHE_CONFIG == 'true'
+        if: ${{ inputs.CCACHE_CONFIG }}
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: Pixel-Experience-A13
 
       - name: Setup Environment
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             bc \
@@ -82,7 +87,7 @@ jobs:
             zip
 
           # Python 2 is required by the legacy DTBO build scripts.
-          git clone https://github.com/pyenv/pyenv.git ~/.pyenv
+          git clone https://github.com/pyenv/pyenv.git "$HOME/.pyenv"
           export PYENV_ROOT="$HOME/.pyenv"
           export PATH="$PYENV_ROOT/bin:$PATH"
           eval "$(pyenv init -)"
@@ -90,71 +95,99 @@ jobs:
           pyenv global 2.7.18
           echo "$PYENV_ROOT/shims" >> "$GITHUB_PATH"
 
-          echo "=== PYTHON CHECK ==="
+          echo '=== PYTHON CHECK ==='
           which python2
           python2 --version
 
           export CLANG_PATH="$HOME/clang"
           git clone --depth=1 https://github.com/kdrag0n/proton-clang "$CLANG_PATH"
-          echo "=== CLANG CHECK ==="
+          echo '=== CLANG CHECK ==='
           "$CLANG_PATH/bin/clang" --version
           "$CLANG_PATH/bin/ld.lld" --version | head -n 1
 
       - name: Git kernel
+        shell: bash
         run: |
-          set -e
-          git clone "${{ github.event.inputs.KERNEL_SOURCE }}" \
-            -b "${{ github.event.inputs.KERNEL_SOURCE_BRANCH }}" \
+          set -euo pipefail
+          git clone \
+            "${{ inputs.KERNEL_SOURCE }}" \
+            -b "${{ inputs.KERNEL_SOURCE_BRANCH }}" \
             kernel --depth=1
-          SUBLEVEL=$(grep '^SUBLEVEL =' kernel/Makefile | awk '{print $3}' || echo "0")
-          echo "TAG_NAME=PE-A13-martini-v5.4.${SUBLEVEL}-$(date +"%Y%m%d")" >> "$GITHUB_ENV"
 
-          echo "=== KERNEL SOURCE ==="
+          SUBLEVEL=$(grep '^SUBLEVEL =' kernel/Makefile | awk '{print $3}' || echo '0')
+          echo "TAG_NAME=PE-A13-martini-v5.4.${SUBLEVEL}-$(date +'%Y%m%d')" >> "$GITHUB_ENV"
+
+          echo '=== KERNEL SOURCE ==='
           cd kernel
           git log -1 --oneline
-          echo "=== BRANCH ==="
+          echo '=== BRANCH ==='
           git branch --show-current || true
 
-      - name: Setup KernelSU
-        if: github.event.inputs.KERNELSU_CONFIG == 'true'
+      - name: Setup KernelSU Next
+        if: ${{ inputs.KERNELSU_CONFIG }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/kernel"
-          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -s "${{ github.event.inputs.KERNELSU_TAG }}"
-          scripts/config --file "arch/arm64/configs/${{ github.event.inputs.KERNEL_DEFCONFIG }}" \
-            -e MODULES -e KPROBES -e HAVE_KPROBES -e KPROBE_EVENTS
+
+          curl -fsSL \
+            'https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh' \
+            | bash -s "${{ inputs.KERNELSU_BRANCH }}"
+
+          # Enable the Kprobes integration required by KernelSU Next on non-GKI kernels.
+          scripts/config \
+            --file "arch/arm64/configs/${{ inputs.KERNEL_DEFCONFIG }}" \
+            -e MODULES \
+            -e KPROBES \
+            -e HAVE_KPROBES \
+            -e KPROBE_EVENTS \
+            -e KSU \
+            -e KSU_KPROBE_HOOKS
+
+          echo '=== KERNELSU NEXT CHECK ==='
+          test -d KernelSU-Next/kernel
+          grep -n 'KSU_KPROBE_HOOKS' KernelSU-Next/kernel/Kconfig || true
 
       - name: Add CPU voltage-table diagnostics
-        if: github.event.inputs.VOLTAGE_DIAGNOSTIC == 'true'
+        if: ${{ inputs.VOLTAGE_DIAGNOSTIC }}
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/kernel"
+
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path("drivers/cpufreq/qcom-cpufreq-hw.c")
-          s = p.read_text()
-          needle = "\t\tvolt = FIELD_GET(LUT_VOLT, data) * 1000;"
-          inject = needle + '\n\t\tpr_info("QCOM-UV: idx=%d freq=%u kHz volt=%u uV\\n", i, freq, volt);'
+          path = Path('drivers/cpufreq/qcom-cpufreq-hw.c')
+          source = path.read_text()
+          needle = '\t\tvolt = FIELD_GET(LUT_VOLT, data) * 1000;'
+          diagnostic = (
+              needle
+              + '\n\t\tpr_info("QCOM-UV: idx=%d freq=%u kHz volt=%u uV\\n", i, freq, volt);'
+          )
 
-          if "QCOM-UV: idx=" in s:
-              print("QCOM-UV diagnostic already present")
-          elif needle in s:
-              s = s.replace(needle, inject, 1)
-              p.write_text(s)
-              print("QCOM-UV diagnostic inserted")
+          if 'QCOM-UV: idx=' in source:
+              print('QCOM-UV diagnostic already present')
+          elif needle in source:
+              path.write_text(source.replace(needle, diagnostic, 1))
+              print('QCOM-UV diagnostic inserted')
           else:
-              raise SystemExit("Could not find the expected voltage-LUT line in drivers/cpufreq/qcom-cpufreq-hw.c")
+              raise SystemExit(
+                  'Could not find the expected voltage-LUT line in '
+                  'drivers/cpufreq/qcom-cpufreq-hw.c'
+              )
           PY
 
-          echo "=== QCOM-UV CHECK ==="
+          echo '=== QCOM-UV CHECK ==='
           grep -n -C 2 'QCOM-UV:' drivers/cpufreq/qcom-cpufreq-hw.c
 
       - name: Make kernel
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/kernel"
-          export KERNEL_DEFCONFIG="${{ github.event.inputs.KERNEL_DEFCONFIG }}"
+
+          export KERNEL_DEFCONFIG='${{ inputs.KERNEL_DEFCONFIG }}'
           export KERNEL_PATH="$PWD"
           export CLANG_PATH="$HOME/clang"
           export PATH="${CLANG_PATH}/bin:${PATH}"
@@ -162,97 +195,128 @@ jobs:
           export ARCH=arm64
           export SUBARCH=arm64
 
-          echo "=================== PYTHON2 CHECK IN MAKE STEP ==================="
+          echo '=================== PYTHON2 CHECK ==================='
           which python2
           python2 --version
 
-          echo "=================== Generating defconfig ==================="
+          echo '=================== GENERATING DEFCONFIG ==================='
+          set +e
           make O=out \
             CC="ccache $CLANG_PATH/bin/clang" \
             CXX="ccache $CLANG_PATH/bin/clang++" \
-            HOSTCC="gcc -B/usr/bin" \
-            HOSTCXX="g++ -B/usr/bin" \
-            HOSTLD="/usr/bin/ld" \
+            HOSTCC='gcc -B/usr/bin' \
+            HOSTCXX='g++ -B/usr/bin' \
+            HOSTLD=/usr/bin/ld \
             ARCH=arm64 \
             CROSS_COMPILE="$CLANG_PATH/bin/aarch64-linux-gnu-" \
             CROSS_COMPILE_ARM32="$CLANG_PATH/bin/arm-linux-gnueabi-" \
             LD=ld.lld \
-            "$KERNEL_DEFCONFIG"
+            "$KERNEL_DEFCONFIG" 2>&1 | tee defconfig.log
+          DEFCONFIG_STATUS=${PIPESTATUS[0]}
+          set -e
 
-          echo "=================== Disabling LTO ==================="
+          if [ "$DEFCONFIG_STATUS" -ne 0 ]; then
+            echo "❌ Defconfig failed: exit $DEFCONFIG_STATUS"
+            tail -n 150 defconfig.log || true
+            exit "$DEFCONFIG_STATUS"
+          fi
+
+          echo '=================== DISABLING LTO ==================='
           scripts/config --file out/.config -d LTO -d LTO_CLANG -d THINLTO -e LTO_NONE
 
-          echo "=================== Building kernel with reduced parallelism ==================="
-          set -o pipefail
+          echo '=================== BUILDING KERNEL ==================='
+          set +e
           make O=out \
             CC="ccache $CLANG_PATH/bin/clang" \
             CXX="ccache $CLANG_PATH/bin/clang++" \
-            HOSTCC="gcc -B/usr/bin" \
-            HOSTCXX="g++ -B/usr/bin" \
-            HOSTLD="/usr/bin/ld" \
+            HOSTCC='gcc -B/usr/bin' \
+            HOSTCXX='g++ -B/usr/bin' \
+            HOSTLD=/usr/bin/ld \
             ARCH=arm64 \
             -j2 \
             CROSS_COMPILE="$CLANG_PATH/bin/aarch64-linux-gnu-" \
             CROSS_COMPILE_ARM32="$CLANG_PATH/bin/arm-linux-gnueabi-" \
             LD=ld.lld \
             2>&1 | tee kernel.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
 
-          echo "=================== SEARCHING ERRORS ==================="
-          grep -nEi "error:|fatal:|undefined reference|No such file|cannot find|ld:|clang: error|gcc: error" kernel.log | tail -n 50 || true
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "❌ KERNEL BUILD FAILED: exit $BUILD_STATUS"
+            echo '=================== FIRST ERROR MATCHES ==================='
+            grep -nEi \
+              'error:|fatal error:|undefined reference|No such file|cannot find|ld\.lld:|clang: error:|gcc: error:|make(\[[0-9]+\])?: \*\*\*|Error [0-9]+' \
+              kernel.log | head -n 100 || true
+            echo '=================== LAST 250 LINES ==================='
+            tail -n 250 kernel.log || true
+            exit "$BUILD_STATUS"
+          fi
 
           if [ ! -f out/arch/arm64/boot/Image ]; then
-            echo "❌ Build failed – Image not found"
-            echo "Last 80 lines of kernel.log:"
-            tail -n 80 kernel.log
+            echo '❌ Build reported success, but out/arch/arm64/boot/Image is missing.'
+            tail -n 150 kernel.log || true
             exit 1
           fi
 
-          echo "✅ Kernel Image built successfully"
+          echo '✅ Kernel Image built successfully'
           ls -lh out/arch/arm64/boot/Image
 
+      - name: Upload kernel build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-logs
+          path: |
+            kernel/defconfig.log
+            kernel/kernel.log
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Create AnyKernel3 package
+        shell: bash
         run: |
-          set -e
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/kernel"
           export KERNEL_PATH="$PWD"
-          git clone https://gitlab.com/inferno0230/AnyKernel3.git --depth=1 "$KERNEL_PATH/AnyKernel3"
 
-          if [ -f "$KERNEL_PATH/out/arch/arm64/boot/Image" ] && [ -d "$KERNEL_PATH/AnyKernel3" ]; then
-            zip_name="PixelExperience-A13-martini-${{ env.TAG_NAME }}.zip"
-            cd "$KERNEL_PATH/AnyKernel3"
-            cp "$KERNEL_PATH/out/arch/arm64/boot/Image" .
-            zip -r "$zip_name" *
-            mv "$zip_name" "$KERNEL_PATH/out/arch/arm64/boot/"
+          git clone --depth=1 \
+            https://gitlab.com/inferno0230/AnyKernel3.git \
+            "$KERNEL_PATH/AnyKernel3"
 
-            echo "=== PACKAGE CHECK ==="
-            ZIP_PATH="$KERNEL_PATH/out/arch/arm64/boot/$zip_name"
-            echo "Checking: $ZIP_PATH"
-            unzip -Z1 "$ZIP_PATH" | tee /tmp/anykernel-files.txt
-            if ! grep -Fxq 'Image' /tmp/anykernel-files.txt; then
-              echo "❌ Image missing from AnyKernel package"
-              exit 1
-            fi
-            echo "✅ Image found in AnyKernel package"
-            echo "✅ ZIP created: $ZIP_PATH"
-          else
-            echo "❌ Image or AnyKernel3 not found – build failed"
+          if [ ! -f "$KERNEL_PATH/out/arch/arm64/boot/Image" ]; then
+            echo '❌ Kernel Image not found; refusing to create an incomplete ZIP.'
             exit 1
           fi
 
-      - name: Upload Artifact
+          zip_name="PixelExperience-A13-martini-${{ env.TAG_NAME }}-KernelSU-Next.zip"
+          cd "$KERNEL_PATH/AnyKernel3"
+          cp "$KERNEL_PATH/out/arch/arm64/boot/Image" .
+          zip -r "$zip_name" *
+          mv "$zip_name" "$KERNEL_PATH/out/arch/arm64/boot/"
+
+          ZIP_PATH="$KERNEL_PATH/out/arch/arm64/boot/$zip_name"
+          echo '=== PACKAGE CHECK ==='
+          unzip -Z1 "$ZIP_PATH" | tee /tmp/anykernel-files.txt
+          if ! grep -Fxq 'Image' /tmp/anykernel-files.txt; then
+            echo '❌ Image missing from AnyKernel package'
+            exit 1
+          fi
+          echo "✅ ZIP created: $ZIP_PATH"
+
+      - name: Upload Kernel Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PixelExperience-A13-martini-${{ env.TAG_NAME }}
-          path: kernel/out/arch/arm64/boot/PixelExperience-A13-martini-${{ env.TAG_NAME }}.zip
+          name: PixelExperience-A13-martini-${{ env.TAG_NAME }}-KernelSU-Next
+          path: kernel/out/arch/arm64/boot/PixelExperience-A13-martini-${{ env.TAG_NAME }}-KernelSU-Next.zip
           if-no-files-found: error
 
       - name: Upload to Release
-        if: github.event.inputs.RELEASE_CONFIG == 'true'
+        if: ${{ inputs.RELEASE_CONFIG }}
         uses: ncipollo/release-action@v1
         with:
-          artifacts: "kernel/out/arch/arm64/boot/PixelExperience-A13-martini-${{ env.TAG_NAME }}.zip"
-          tag: "ONEPLUS9RT-PE-A13-${{ env.TAG_NAME }}"
-          name: "Pixel Experience A13 martini ${{ env.TAG_NAME }}"
+          artifacts: kernel/out/arch/arm64/boot/PixelExperience-A13-martini-${{ env.TAG_NAME }}-KernelSU-Next.zip
+          tag: ONEPLUS9RT-PE-A13-${{ env.TAG_NAME }}-KSU-NEXT
+          name: Pixel Experience A13 martini ${{ env.TAG_NAME }} KernelSU Next
           allowUpdates: true
           replacesArtifacts: true
           token: ${{ secrets.GITHUB_TOKEN }}

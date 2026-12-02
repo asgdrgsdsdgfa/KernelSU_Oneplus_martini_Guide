@@ -36,7 +36,7 @@ on:
       KERNELSU_TAG:
         description: 'KernelSU branch or tag'
         required: false
-        default: "a943528d8203f2bcd524bddb273fb3c00905ea67"
+        default: "v3.3.1"
         type: string
       VOLTAGE_DIAGNOSTIC:
         description: 'Add QCOM CPU voltage-table diagnostic logging'
